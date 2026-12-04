@@ -43,3 +43,7 @@ Add `DropShelf.app` under System Settings → General → Login Items.
 
 - The shelf forgets its files when the app quits.
 - It has no Dock icon; look for the tray icon in the menu bar.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
