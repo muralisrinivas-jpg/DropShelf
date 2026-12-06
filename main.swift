@@ -303,6 +303,7 @@ final class ShelfController: NSObject {
     private let effect: NSVisualEffectView
     private let root: DropView
     private let menuButton = NSButton()
+    private let cancelButton = NSButton()
     private let stack = StackView(frame: .zero)
     private let scroll = NSScrollView()
     private let list = FlippedView()
@@ -351,6 +352,15 @@ final class ShelfController: NSObject {
         menuButton.toolTip = "AirDrop and more"
         root.addSubview(menuButton)
 
+        cancelButton.isBordered = false
+        cancelButton.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Cancel")
+        cancelButton.imageScaling = .scaleProportionallyUpOrDown
+        cancelButton.contentTintColor = .secondaryLabelColor
+        cancelButton.target = self
+        cancelButton.action = #selector(cancel)
+        cancelButton.toolTip = "Cancel: let go of the files and close the shelf (nothing is deleted)"
+        root.addSubview(cancelButton)
+
         stack.shelf = self
         stack.wantsLayer = true
         root.addSubview(stack)
@@ -398,6 +408,13 @@ final class ShelfController: NSObject {
         urls.removeAll { gone.contains($0) }
         reload()
         if urls.isEmpty { hideLater(after: 0.45, ifStill: .holding) }
+    }
+
+    /// Cancel the carry: let go of every file and close the shelf at once. The files stay where they were.
+    @objc func cancel() {
+        urls.removeAll()
+        reload()
+        hide()
     }
 
     @objc func clear() {
@@ -555,6 +572,7 @@ final class ShelfController: NSObject {
         panel.setFrame(f, display: true)
 
         menuButton.frame = NSRect(x: 7, y: height - headerHeight + 5, width: 20, height: 20)
+        cancelButton.frame = NSRect(x: shelfWidth - 27, y: height - headerHeight + 5, width: 20, height: 20)
 
         stack.isHidden = expanded
         stack.frame = NSRect(x: 0, y: footer, width: shelfWidth, height: stackHeight)

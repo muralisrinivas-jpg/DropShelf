@@ -16,6 +16,7 @@ The shelf hides itself once it is empty.
 Other things it does:
 
 - **AirDrop:** the round arrow button at the top left sends everything on the shelf by AirDrop. The same menu empties or hides the shelf.
+- **Cancel:** the ✕ button at the top right lets go of every file and closes the shelf. Nothing is deleted; the files stay where they were.
 - **One file:** in the expanded list, right-click a file for "Show in Finder" or "Remove from Shelf".
 - **Menu bar icon:** shows or hides the shelf by hand, and quits the app.
 
