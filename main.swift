@@ -380,6 +380,44 @@ final class ShelfController: NSObject {
         root.addSubview(expandButton)
 
         reload()
+
+        let follower = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.followPointer() }
+        RunLoop.main.add(follower, forMode: .common)
+    }
+
+    // MARK: Following the pointer to another display
+    //
+    // A window lives on one display, so a shelf left on one display does not show up on a desktop
+    // or full-screen app of another. While it is up, it moves to the display the pointer has settled on.
+
+    private var pointerAwaySince: TimeInterval?
+
+    private func followPointer() {
+        let showing = state == .summoned || state == .holding || state == .pinned
+        let p = NSEvent.mouseLocation
+        guard showing, NSEvent.pressedMouseButtons == 0, // not in the middle of a drag
+              let from = panel.screen,
+              let to = NSScreen.screens.first(where: { $0.frame.contains(p) }),
+              to != from else {
+            pointerAwaySince = nil
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard let since = pointerAwaySince else { pointerAwaySince = now; return }
+        guard now - since >= 0.35 else { return } // passing through is not settling
+        pointerAwaySince = nil
+
+        // Same place on the new display, measured from its edges.
+        let a = from.visibleFrame, b = to.visibleFrame
+        var f = panel.frame
+        let fx = (f.midX - a.minX) / a.width, fy = (f.maxY - a.minY) / a.height
+        f.origin.x = b.minX + fx * b.width - f.width / 2
+        f.origin.y = b.minY + fy * b.height - f.height
+        f.origin.x = min(max(f.origin.x, b.minX + 8), b.maxX - f.width - 8)
+        f.origin.y = min(max(f.origin.y, b.minY + 8), b.maxY - f.height - 8)
+        panel.setFrame(f, display: true)
+        panel.orderFrontRegardless()
+        springIn(effect, from: 0.55, stiffness: 340, damping: 15)
     }
 
     // MARK: Contents
@@ -688,6 +726,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         shake.onShake = { [weak self] point in self?.shelf.summon(at: point) }
         shake.onDragEnd = { [weak self] in self?.shelf.dragEnded() }
         shake.start()
+
+        // `DropShelf --show` opens with the shelf already up (for testing).
+        if CommandLine.arguments.contains("--show") { shelf.toggle() }
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let image = NSImage(systemSymbolName: "tray.and.arrow.down", accessibilityDescription: "DropShelf") {
