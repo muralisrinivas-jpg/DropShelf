@@ -120,8 +120,11 @@ class DragSourceView: NSView, NSDraggingSource {
                          operation: NSDragOperation) {
         downPoint = nil
         dragging = false
+        // A file leaves the shelf only once it has really moved (its old path is gone). After a copy
+        // it stays, so it can be dropped somewhere else too. A move that finishes later is caught by
+        // the shelf's regular check.
         if operation != [] {
-            shelf?.remove(urlsToDrag())
+            shelf?.refresh()
         }
     }
 }
@@ -309,6 +312,8 @@ final class ShelfController: NSObject {
     private let list = FlippedView()
     private let expandButton = NSButton()
     private var expanded = false
+    /// Told the number of files whenever it changes (for the menu bar icon).
+    var onCountChange: ((Int) -> Void)?
 
     override init() {
         // Only the top edge matters here: reload() sets the real height and keeps the top where it is.
@@ -381,38 +386,40 @@ final class ShelfController: NSObject {
 
         reload()
 
-        let follower = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.followPointer() }
-        RunLoop.main.add(follower, forMode: .common)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.followToPointerDisplay() }
+
+        let ticker = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.tick() }
+        RunLoop.main.add(ticker, forMode: .common)
     }
 
-    // MARK: Following the pointer to another display
+    // MARK: Following you to another display
     //
     // A window lives on one display, so a shelf left on one display does not show up on a desktop
-    // or full-screen app of another. While it is up, it moves to the display the pointer has settled on.
+    // or full-screen app of another. When you switch desktops, it moves to the display you switched on
+    // (the one the pointer is on). Just moving the pointer over does not move it.
 
-    private var pointerAwaySince: TimeInterval?
-
-    private func followPointer() {
-        let showing = state == .summoned || state == .holding || state == .pinned
+    private func followToPointerDisplay() {
+        guard state == .summoned || state == .holding || state == .pinned,
+              NSEvent.pressedMouseButtons == 0 else { return }
         let p = NSEvent.mouseLocation
-        guard showing, NSEvent.pressedMouseButtons == 0, // not in the middle of a drag
-              let from = panel.screen,
-              let to = NSScreen.screens.first(where: { $0.frame.contains(p) }),
-              to != from else {
-            pointerAwaySince = nil
-            return
-        }
-        let now = ProcessInfo.processInfo.systemUptime
-        guard let since = pointerAwaySince else { pointerAwaySince = now; return }
-        guard now - since >= 0.35 else { return } // passing through is not settling
-        pointerAwaySince = nil
-
-        // Same place on the new display, measured from its edges.
-        let a = from.visibleFrame, b = to.visibleFrame
+        guard let to = NSScreen.screens.first(where: { $0.frame.contains(p) }) else { return }
+        let b = to.visibleFrame
         var f = panel.frame
-        let fx = (f.midX - a.minX) / a.width, fy = (f.maxY - a.minY) / a.height
-        f.origin.x = b.minX + fx * b.width - f.width / 2
-        f.origin.y = b.minY + fy * b.height - f.height
+
+        if let from = panel.screen {
+            guard to != from else { return }
+            // Same place on the new display, measured from its edges.
+            let a = from.visibleFrame
+            let fx = (f.midX - a.minX) / a.width, fy = (f.maxY - a.minY) / a.height
+            f.origin.x = b.minX + fx * b.width - f.width / 2
+            f.origin.y = b.minY + fy * b.height - f.height
+        } else {
+            // Off every display (one was unplugged): put it at the right edge.
+            f.origin.x = b.maxX - f.width - 12
+            f.origin.y = b.midY + 140 - f.height
+        }
         f.origin.x = min(max(f.origin.x, b.minX + 8), b.maxX - f.width - 8)
         f.origin.y = min(max(f.origin.y, b.minY + 8), b.maxY - f.height - 8)
         panel.setFrame(f, display: true)
@@ -420,13 +427,41 @@ final class ShelfController: NSObject {
         springIn(effect, from: 0.55, stiffness: 340, damping: 15)
     }
 
+    // MARK: Regular check (4 times a second)
+
+    private var tickCount = 0
+    private var mouseWasDown = false
+
+    private func tick() {
+        tickCount += 1
+
+        // A shelf called by a shake belongs to that drag: once the mouse is let go and nothing
+        // landed on it, it goes away, wherever the drag ended.
+        let down = NSEvent.pressedMouseButtons != 0
+        if state == .summoned && mouseWasDown && !down { hideLater(after: 0.4, ifStill: .summoned) }
+        mouseWasDown = down
+
+        // Once a second: let go of files that were moved or deleted since.
+        if tickCount % 4 == 0, urls.contains(where: { !FileManager.default.fileExists(atPath: $0.path) }) {
+            refresh()
+        }
+    }
+
     // MARK: Contents
 
+    /// One spelling per file or folder: some apps give a folder with a trailing "/" and some without.
+    private func normalised(_ url: URL) -> URL {
+        URL(fileURLWithPath: url.standardizedFileURL.path)
+    }
+
     func add(_ new: [URL]) {
-        let fresh = new.filter { !urls.contains($0) }
+        var fresh: [URL] = []
+        for u in new.map(normalised) where !urls.contains(u) && !fresh.contains(u) {
+            fresh.append(u)
+        }
         urls.append(contentsOf: fresh)
         reload()
-        if state != .pinned { state = .holding }
+        state = .holding // holding files: back to hiding itself once emptied, even if shown by hand
         present(at: nil)
 
         // The drop lands with a bounce: the pile (or the new rows) springs in, the panel gives a little.
@@ -448,6 +483,11 @@ final class ShelfController: NSObject {
         if urls.isEmpty { hideLater(after: 0.45, ifStill: .holding) }
     }
 
+    /// Drop files that no longer exist where they were (moved or deleted).
+    func refresh() {
+        remove([])
+    }
+
     /// Cancel the carry: let go of every file and close the shelf at once. The files stay where they were.
     @objc func cancel() {
         urls.removeAll()
@@ -458,6 +498,7 @@ final class ShelfController: NSObject {
     @objc func clear() {
         urls.removeAll()
         reload()
+        if state == .pinned { state = .holding } // emptied: back to hiding itself
         hideLater(after: 0.2, ifStill: .holding)
     }
 
@@ -519,7 +560,8 @@ final class ShelfController: NSObject {
 
     /// The gesture: appear beside the pointer (screen coordinates).
     func summon(at point: NSPoint) {
-        if state != .pinned { state = urls.isEmpty ? .summoned : .holding }
+        state = urls.isEmpty ? .summoned : .holding
+        mouseWasDown = true // called mid-drag: the next release ends that drag
         present(at: point)
     }
 
@@ -531,11 +573,6 @@ final class ShelfController: NSObject {
         } else {
             hide()
         }
-    }
-
-    /// A drag ended somewhere else: a shelf that was called but got nothing goes away.
-    func dragEnded() {
-        if state == .summoned { hideLater(after: 0.4, ifStill: .summoned) }
     }
 
     /// Hide now, whatever it holds. The files stay on the shelf.
@@ -635,6 +672,8 @@ final class ShelfController: NSObject {
         expandButton.image = NSImage(systemSymbolName: expanded ? "chevron.up" : "chevron.down",
                                      accessibilityDescription: expanded ? "Collapse" : "Expand")
         expandButton.toolTip = expanded ? "Stack the files again" : "Show every file"
+
+        onCountChange?(n)
     }
 }
 
@@ -642,7 +681,6 @@ final class ShelfController: NSObject {
 
 final class ShakeWatcher {
     var onShake: ((NSPoint) -> Void)?
-    var onDragEnd: (() -> Void)?
 
     private let dragBoard = NSPasteboard(name: .drag)
     private var countAtMouseDown = 0
@@ -667,7 +705,6 @@ final class ShakeWatcher {
         }
         NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseUp]) { [weak self] _ in
             self?.draggingFiles = false
-            self?.onDragEnd?()
         }
     }
 
@@ -724,18 +761,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         shelf = ShelfController()
 
         shake.onShake = { [weak self] point in self?.shelf.summon(at: point) }
-        shake.onDragEnd = { [weak self] in self?.shelf.dragEnded() }
         shake.start()
+
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusItem.button?.imagePosition = .imageLeading
+        shelf.onCountChange = { [weak self] n in self?.showCount(n) }
+        showCount(shelf.urls.count)
 
         // `DropShelf --show` opens with the shelf already up (for testing).
         if CommandLine.arguments.contains("--show") { shelf.toggle() }
-
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        if let image = NSImage(systemSymbolName: "tray.and.arrow.down", accessibilityDescription: "DropShelf") {
-            statusItem.button?.image = image
-        } else {
-            statusItem.button?.title = "▤"
-        }
 
         let menu = NSMenu()
         let toggle = NSMenuItem(title: "Show / Hide Shelf", action: #selector(ShelfController.toggle), keyEquivalent: "")
@@ -747,6 +781,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit DropShelf", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         statusItem.menu = menu
+    }
+
+    /// The menu bar icon fills in and shows a count while the shelf holds files, even when it is hidden.
+    func showCount(_ n: Int) {
+        guard let button = statusItem?.button else { return }
+        let symbol = n > 0 ? "tray.and.arrow.down.fill" : "tray.and.arrow.down"
+        if let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "DropShelf") {
+            button.image = image
+            button.title = n > 0 ? "\(n)" : ""
+        } else {
+            button.title = n > 0 ? "▤ \(n)" : "▤"
+        }
+        button.toolTip = n > 0 ? "DropShelf is holding \(n) \(n == 1 ? "item" : "items")" : "DropShelf"
     }
 }
 
